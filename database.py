@@ -26,6 +26,7 @@ import os
 import re
 import socket
 import sqlite3
+import threading
 
 from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -36,6 +37,27 @@ load_dotenv()
 DB_FILE = "crackproof.db"
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+_pool = None
+_pool_pid = None
+_pool_lock = threading.Lock()
+
+
+class PooledConnection:
+    """Existing callers keep using close(); it now returns a connection to the pool."""
+    def __init__(self, connection, pool):
+        self.connection, self.pool = connection, pool
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+    def close(self):
+        if self.connection is not None:
+            connection, self.connection = self.connection, None
+            try:
+                connection.rollback()
+            except Exception:
+                connection.close()
+            self.pool.putconn(connection, close=bool(connection.closed))
 
 def using_postgres():
     """Supabase use karna hai ya laptop ki SQLite file."""
@@ -69,14 +91,24 @@ def connect():
     """
     if using_postgres():
         try:
+            global _pool, _pool_pid
             import psycopg2
             import psycopg2.extras
-
-            return psycopg2.connect(
-                DATABASE_URL,
-                cursor_factory=psycopg2.extras.RealDictCursor,
-                connect_timeout=4
-            )
+            from psycopg2.pool import ThreadedConnectionPool
+            # A separate pool per worker; never reuse a preloaded parent's socket.
+            with _pool_lock:
+                if _pool is None or _pool_pid != os.getpid():
+                    _pool = ThreadedConnectionPool(1, 8, DATABASE_URL,
+                        cursor_factory=psycopg2.extras.RealDictCursor, connect_timeout=4)
+                    _pool_pid = os.getpid()
+            connection = _pool.getconn()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1")
+            except psycopg2.Error:
+                _pool.putconn(connection, close=True)
+                connection = _pool.getconn()
+            return PooledConnection(connection, _pool)
         except Exception:
             # Switching databases on an outage can mix account IDs and lose history.
             raise RuntimeError("Could not connect to the configured PostgreSQL database. Please retry.") from None
@@ -196,6 +228,12 @@ def setup():
         )
     """)
     run(connection, "CREATE INDEX IF NOT EXISTS panels_by_owner ON panel_sessions (owner_key, created_at DESC)")
+    run(connection, """CREATE TABLE IF NOT EXISTS live_interviews (
+        live_id TEXT PRIMARY KEY, owner_key TEXT NOT NULL, state_json TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0)""")
+    run(connection, """CREATE TABLE IF NOT EXISTS avatar_rooms (
+        panel_id TEXT PRIMARY KEY, owner_key TEXT NOT NULL, state_json TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0)""")
     connection.commit()
     connection.close()
 
@@ -749,6 +787,8 @@ def delete_account(user_id):
     run(connection, "DELETE FROM interview_sessions WHERE owner_key = ?", ("user:" + str(user_id),))
     run(connection, "DELETE FROM candidate_profiles WHERE owner_key = ?", ("user:" + str(user_id),))
     run(connection, "DELETE FROM panel_sessions WHERE owner_key = ?", ("user:" + str(user_id),))
+    run(connection, "DELETE FROM live_interviews WHERE owner_key = ?", ("user:" + str(user_id),))
+    run(connection, "DELETE FROM avatar_rooms WHERE owner_key = ?", ("user:" + str(user_id),))
     run(connection, "DELETE FROM feedback WHERE user_id = ?", (user_id,))
     run(connection, "DELETE FROM users WHERE id = ?", (user_id,))
     connection.commit()

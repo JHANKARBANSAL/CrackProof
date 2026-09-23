@@ -8,7 +8,15 @@ import { TOPIC_LIST, getTopicAnsweredCount } from "../dashboard/TopicsScreen.jsx
  * Displays 6 Subject Cards for history inspection.
  * Uses historyCounts from props so attempt numbers show immediately without delay.
  */
-export function HistoryScreen({ user, isGuest, historyCounts = {}, onSelectSubject, onBack }) {
+export function HistoryScreen({ user, isGuest, historyCounts = {}, onSelectSubject, onBack, onOpenPanel }) {
+  const [panels, setPanels] = useState(null), [panelError, setPanelError] = useState("");
+  useEffect(() => {
+    let active = true;
+    apiRequest("/api/panels/history").then(result => {
+      if (active) result.ok ? setPanels(result.sessions) : setPanelError(result.message);
+    });
+    return () => { active = false; };
+  }, []);
   // Initialize with the 6 subjects and immediate counts from historyCounts
   const [topics, setTopics] = useState(() =>
     TOPIC_LIST.map(t => ({
@@ -67,6 +75,7 @@ export function HistoryScreen({ user, isGuest, historyCounts = {}, onSelectSubje
         </div>
       </div>
 
+      <section className="panel-history"><h2>Live & persona interviews</h2>{panelError && <p role="alert">{panelError}</p>}{!panels && !panelError && <p>Loading interviews…</p>}{panels?.length === 0 && <p>No persona interviews yet.</p>}{panels?.map(item => <button className="card panel-history-row" key={item.id} onClick={() => onOpenPanel(item.id)}><span><strong>{item.target_role}</strong><br/>{new Date(item.created_at).toLocaleDateString()} · {item.answered} answers</span><span>{item.status === "completed" ? "View report" : item.status === "report_pending" ? "Finish report" : "Resume interview"} →</span></button>)}</section>
       {/* 2x3 Grid of 6 Subject Cards */}
       <div className="history-grid-6">
         {topics.map((t) => (

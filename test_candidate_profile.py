@@ -1,6 +1,7 @@
 """Resume/profile tests use synthetic PDFs, fake AI, and temporary databases."""
 import io
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from pydantic import ValidationError
@@ -115,7 +116,41 @@ class ProfileAPITests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
             ai.assert_not_called()
             response = self.client.post("/api/resume/parse", data={"resume": (io.BytesIO(resume_pdf()), "resume.pdf")})
-            self.assertEqual(response.status_code, 502)
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json["analysis_available"])
+            self.assertIsNone(response.json["details"])
+            self.assertIn("Python SQL developer", response.json["text"])
+
+    def test_word_and_text_documents_and_long_jd_preview(self):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as document:
+            document.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Frontend Developer. Build React interfaces with JavaScript and accessible HTML.</w:t></w:r></w:p></w:body></w:document>')
+        with patch.object(profiles, "ask_llm", return_value=profiles.ResumeDetails(skills=["React"])):
+            result = self.client.post("/api/resume/parse", data={"resume": (io.BytesIO(output.getvalue()), "resume.docx")})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["details"]["skills"], ["React"])
+        result = self.client.post("/api/profile/job-description/upload", data={"job_description": (io.BytesIO(output.getvalue()), "role.docx")})
+        self.assertIn("React interfaces", result.json["text"])
+        long_text = "Build React interfaces. " * 400
+        result = self.client.post("/api/profile/job-description/upload", data={"job_description": (io.BytesIO(long_text.encode()), "long.txt")})
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["truncated"])
+        self.assertEqual(len(result.json["text"]), 8000)
+        self.assertEqual(result.json["original_characters"], len(long_text.strip()))
+        self.assertIsNone(self.client.get("/api/profile").json["profile"])
+
+    def test_word_invalid_or_expanded_document_rejected(self):
+        documents = [b"not a docx"]
+        for xml in [b"x" * (2 * 1024 * 1024 + 1), b'<!DOCTYPE root [<!ENTITY x "expanded">]><root/>']:
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as document:
+                document.writestr("word/document.xml", xml)
+            documents.append(output.getvalue())
+        with patch.object(profiles, "ask_llm") as ai:
+            for document in documents:
+                result = self.client.post("/api/resume/parse", data={"resume": (io.BytesIO(document), "bad.docx")})
+                self.assertEqual(result.status_code, 400)
+            ai.assert_not_called()
 
 
 if __name__ == "__main__":

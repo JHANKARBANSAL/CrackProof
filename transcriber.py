@@ -174,7 +174,7 @@ def _get_groq_client():
 
         _groq_client = OpenAI(
             api_key=api_key,
-            base_url="https://api.groq.com/openai/v1"
+            base_url="https://api.groq.com/openai/v1", timeout=40, max_retries=0
         )
 
     return _groq_client
@@ -227,7 +227,7 @@ def transcribe_with_local(audio_path):
     return result["text"].strip(), read_quality(result)
 
 
-def transcribe_audio(audio_path):
+def transcribe_audio(audio_path, allow_local_fallback=True):
     """
     Voice file ko text mein badalta hai.
 
@@ -247,6 +247,8 @@ def transcribe_audio(audio_path):
 
     if MODE != "local":
         order.reverse()
+        if not allow_local_fallback:
+            order = order[:1]
 
     text = ""
     quality = {}
@@ -259,6 +261,8 @@ def transcribe_audio(audio_path):
             break
 
         except Exception as error:
-            print("  " + name + " transcription failed:", error)
+            print("  " + name + " transcription failed:", type(error).__name__)
 
+    if not text:
+        return "", "Transcription is unavailable. Check your speech-provider access or retry with a shorter answer."
     return text, find_problem(text, quality)

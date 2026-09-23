@@ -196,5 +196,7 @@ resuming, answering, advancing and finishing early. Feedback is based only on
 submitted answers and is labelled AI coaching, not a hiring decision.
 
 Run panel tests with `python -m unittest test_panel -v`.
-See [AGORA_SETUP.md](AGORA_SETUP.md) for the proposed Agora streaming integration;
-Agora credentials and the live RTC integration are still outstanding.
+See [AGORA_SETUP.md](AGORA_SETUP.md) for the local live voice integration and
+[AVATAR_SETUP.md](AVATAR_SETUP.md) for optional persona-panel avatars. Real provider
+streaming and deployment verification remain outstanding; existing practice works
+without enabling avatar sessions.

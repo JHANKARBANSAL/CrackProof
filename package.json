@@ -3,11 +3,19 @@
   "version": "1.0.0",
   "description": "CrackProof Frontend",
   "scripts": {
-    "build": "esbuild ui/src/App.jsx --bundle --outfile=ui/app.bundle.js",
+    "build": "node ui/build.mjs",
     "watch": "esbuild ui/src/App.jsx --bundle --outfile=ui/app.bundle.js --watch"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "lucide-static": "^1.47.0"
+    "lucide-static": "^1.47.0",
+    "react-test-renderer": "18.3.1"
+  },
+  "dependencies": {
+    "agora-agent-client-toolkit": "2.9.0",
+    "agora-rtc-sdk-ng": "4.24.8",
+    "agora-rtm": "2.3.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
   }
 }

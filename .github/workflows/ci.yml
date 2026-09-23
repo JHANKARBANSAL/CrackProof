@@ -29,7 +29,7 @@ jobs:
     - name: Run RAG & Knowledge Base Test Suite
       run: |
         python test_rag_pipeline.py
-        python -m unittest test_web test_candidate_profile test_panel -v
+        python -m unittest test_web test_candidate_profile test_panel test_live_interview test_avatar_panel -v
 
     - name: Set up Node
       uses: actions/setup-node@v4
@@ -41,7 +41,7 @@ jobs:
       run: |
         npm ci
         npm run build
-        node --test tests/ui-regression.mjs
+        node --test tests/*.mjs
 
     - name: Verify Web Server Initialisation
       run: |

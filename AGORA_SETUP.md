@@ -1,55 +1,63 @@
-# Agora live panel: integration direction
+# Agora voice and avatar setup
 
-Status: the current AI Panel is working turn-by-turn practice. Agora live audio
-and talking video avatars are **not connected yet**. No Agora credentials are
-configured locally, and no Agora SDK has been installed or billed session started.
+Local integration is implemented. Real RTC audio/video, avatar lip sync and
+cloud callbacks still need end-to-end provider verification. No paid avatar
+session was started during development.
 
-## Proposed live flow
+## Existing interview logic stays authoritative
 
-1. Candidate saves their role, experience, skills and projects in My Profile.
-2. Flask creates an owner-scoped live session and issues short-lived channel tokens.
-3. React joins an Agora RTC audio channel after the candidate starts the session.
-4. The backend starts a Conversational AI agent with the confirmed profile and
-   interviewer instructions. One persona speaks at a time; all share interview context.
-5. Agora carries live audio, detects speech turns and handles interruptions. A
-   managed ASR → LLM → TTS pipeline provides transcription, replies and speech.
-6. The app records finalized conversation turns and persona handoffs. Partial
-   transcripts must not be counted as completed answers.
-7. Ending a session stops the cloud agent, closes the microphone and saves feedback.
-   Disconnect and browser-close cleanup need testing before live mode is released.
+- Knowledge Live Interview uses the existing InterviewSession, evaluator and probe
+  selector. Agora sends final transcripts to the authenticated callback; the callback
+  returns empty SSE. CrackProof evaluates, saves the next question and explicitly
+  speaks its exact text after the UI displays it.
+- Persona Panel uses its existing six-turn questions, recording/transcription,
+  transcript review, follow-ups and coaching report. Optional avatars read the stored
+  question. Their browser connection never publishes the candidate microphone.
+- Persona coaching is separate from the knowledge evaluator. Avatar work does not
+  turn HR/project answers into a textbook correctness score.
 
-Use managed voice models for the first integration to avoid requiring separate
-ASR, LLM and TTS provider credentials. The exact models and voices will be selected
-against the enabled Agora project. Keep the existing knowledge-assessment module
-separate; live conversation feedback is coaching, not textbook-verified scoring.
+## Required server configuration
 
-## Local credentials needed
+Reuse AGORA_APP_ID and AGORA_APP_CERTIFICATE. No customer secret or second LLM key
+is needed for the avatar transport. Set CRACKPROOF_PUBLIC_URL to the deployed HTTPS
+origin. The current origin is https://crackproof.onrender.com.
 
-Create or select a project in [Agora Console](https://console.agora.io/), with
-Conversational AI enabled. Keep these values in the project's local `.env` only:
+The local .env is ignored by Git and does not automatically transfer to Render.
+Configure the required values in Render's environment without exposing them in logs.
+For local voice tests with cloud callbacks, both servers must share the database;
+separate SQLite files cannot share interview state.
 
-```dotenv
-AGORA_APP_ID=your_project_app_id
-AGORA_APP_CERTIFICATE=your_project_app_certificate
-```
+The last deployment check returned HTTP 404 for /api/live/health, so the new
+voice routes were not deployed there. Deploy the updated code before the real call.
 
-Do not paste credentials into chat or frontend code. An App Certificate enables
-server-side token authentication. Customer ID/secret are an alternative REST
-authentication method, not an additional requirement when token authentication is used.
-Provider-managed models can incur usage charges; check the project's current plan
-before starting live sessions. Adding these variables alone does not activate live
-mode: the RTC client, agent lifecycle, transcript handling and tests still need implementation.
+## Build and verify
 
-## Voice versus video
+Run npm ci and npm run build. Both ui/app.bundle.js and ui/live-voice.bundle.js
+are required; the large RTC bundle loads only when the user enables live media.
+The Dockerfile includes both bundles.
 
-Start with live voice and clear persona cards. Talking video avatars require an
-additional avatar provider and integration; they are optional and not implied by
-voice support. The user's voice/avatar preference is still pending.
+Run:
+- python -m unittest test_web test_candidate_profile test_panel test_live_interview test_avatar_panel test_rag_pipeline
+- node --test tests/ui-regression.mjs
 
-## Official references checked September 20, 2026
+Managed speech, Conversational AI, RTC and Signaling must be enabled in Agora.
+Availability checks do not verify account billing, media playback or entitlements.
+Empty SSE plus explicit speak must be tested with the actual provider.
 
-- [Start and stop agents](https://docs.agora.io/en/ai/build/start-stop-agent)
-- [Managed speech and language models](https://docs.agora.io/en/ai/build/custom-model-integration/managed-mode)
-- [Server-side authentication](https://docs.agora.io/en/api-reference/api-ref/conversational-ai/authentication)
-- [Live transcripts](https://docs.agora.io/en/ai/build/transcripts)
-- [Conversational AI and avatar options](https://www.agora.io/en/products/conversational-ai-engine/)
+## Lifecycle
+
+Cloud agents are explicitly stopped on disconnect/end. Browser-close cleanup is
+best effort; the Agora idle timeout provides a fallback after the RTC participant
+leaves. Tokens expire after 30 minutes. Reopening a saved knowledge voice interview
+does not automatically resume its RTC call. Failed/ambiguous starts are not retried
+automatically, to avoid duplicate sessions.
+
+See [AVATAR_SETUP.md](AVATAR_SETUP.md) for provider selection, free-tier limits,
+appearance selection and the remaining live avatar smoke test.
+
+Official references:
+- [Authentication](https://docs.agora.io/en/api-reference/api-ref/conversational-ai/authentication)
+- [Custom LLM transport](https://docs.agora.io/en/ai/build/custom-model-integration/custom-llm)
+- [Exact text speech](https://docs.agora.io/en/api-reference/api-ref/conversational-ai/speak)
+- [Anam](https://docs.agora.io/en/ai/models/avatar/anam)
+- [LiveAvatar](https://docs.agora.io/en/ai/models/avatar/heygen)

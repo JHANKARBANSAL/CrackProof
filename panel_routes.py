@@ -34,6 +34,9 @@ def register_panel_routes(app, owner_key, fail):
     def start_panel():
         data = request.get_json(silent=True) or {}
         token = data.get("request_id")
+        persona = data.get("persona")
+        if persona is not None and persona not in {item["id"] for item in panel_session.PERSONAS}:
+            return fail("Choose an available interviewer.")
         if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", token):
             return fail("Please retry starting the panel with a valid request ID.")
         owner = owner_key()
@@ -45,7 +48,7 @@ def register_panel_routes(app, owner_key, fail):
         profile = database.load_profile(owner)
         if not profile:
             return fail("Save your target role and skills in My Profile first.", 400)
-        state = panel_session.new_session(panel_id, profile)
+        state = panel_session.new_session(panel_id, profile, persona)
         database.save_panel(state, owner)
         return jsonify(ok=True, session=load(panel_id)[0])
 
@@ -62,6 +65,15 @@ def register_panel_routes(app, owner_key, fail):
         state, revision = saved
         if state["status"] == "completed" or state["current"]:
             return jsonify(ok=True, session=state)
+        # Checkpoint evaluation before generation so retries do not re-evaluate paid turns.
+        needs_evaluation = bool(state.get("selected_persona") and state["turns"] and
+            state["turns"][-1]["persona"] == "technical" and "evaluation" not in state["turns"][-1])
+        if needs_evaluation:
+            if not panel_session.evaluate_latest(state):
+                return fail("Your answer is saved. Evaluation is unavailable; retry to continue.", 502)
+            if not database.save_panel(state, owner_key(), revision):
+                return fail("This interview changed. Reopen the saved session.", 409)
+            revision += 1
         if state["status"] == "report_pending":
             report = panel_session.build_report(state)
             if report is None:
@@ -102,10 +114,12 @@ def register_panel_routes(app, owner_key, fail):
         state, revision = saved
         if state["status"] != "active":
             return jsonify(ok=True, session=state)
-        if not state["turns"]:
-            return fail("Submit at least one answer before requesting feedback.")
         state.update(status="report_pending", current=None)
         return commit(state, revision)
+
+    @app.get("/api/panels/history")
+    def panel_history():
+        return jsonify(ok=True, sessions=database.list_panels(owner_key()))
 
     @app.post("/api/panels/<panel_id>/transcribe")
     def transcribe_panel(panel_id):
@@ -125,7 +139,8 @@ def register_panel_routes(app, owner_key, fail):
             upload.save(path)
             if not os.path.getsize(path):
                 return fail("The recording was empty. Retry or type your answer.")
-            transcript, problem = transcribe_audio(path)
+            # Never download/load a large local model silently during a live call.
+            transcript, problem = transcribe_audio(path, allow_local_fallback=False)
             if problem or not transcript.strip():
                 return fail(problem or "No clear speech found. Retry or type your answer.")
             return jsonify(ok=True, transcript=transcript)

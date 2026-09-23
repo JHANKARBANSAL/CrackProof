@@ -1,179 +1,134 @@
-const React = window.React;
-const { useEffect, useRef, useState } = React;
+const { useEffect, useRef, useState } = window.React;
 import { apiRequest } from "../../api/client.js";
 import { usePanelVoice } from "../../hooks/usePanelVoice.js";
 import { Icon } from "../../components/Icon.jsx";
+import { AvatarPanel } from "../../components/AvatarPanel.jsx";
 
-export function PanelScreen({ onSetup, isGuest }) {
-  const [lobby, setLobby] = useState(null);
-  const [session, setSession] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [draft, setDraft] = useState("");
-  const [heard, setHeard] = useState("");
-  const [unsent, setUnsent] = useState("");
-  const [speaking, setSpeaking] = useState(false);
-  const alive = useRef(true);
-  const busyRef = useRef(false);
-  const startToken = useRef(null);
+export function PanelScreen({ onSetup, isGuest, initialPanelId, onHistory }) {
+  const [lobby, setLobby] = useState(null), [session, setSession] = useState(null);
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [draft, setDraft] = useState(""), [heard, setHeard] = useState("");
+  const [avatarBusy, setAvatarBusy] = useState(false), [avatarMode, setAvatarMode] = useState(false);
+  const [live, setLive] = useState(true), [handsFree, setHandsFree] = useState(true);
+  const [closing, setClosing] = useState(false);
+  const alive = useRef(true), operation = useRef(0), locked = useRef(false), startToken = useRef(null);
+  const listened = useRef(null);
   const voice = usePanelVoice(session?.id, session?.current?.number, setHeard, setError);
-  const voiceBusy = voice.phase !== "idle";
   const personas = lobby?.personas || [];
-  const personaName = id => personas.find(persona => persona.id === id)?.name || id;
+  const active = session?.current;
+  const roomOpen = session?.status === "active" && !closing;
+  const name = id => personas.find(persona => persona.id === id)?.name || id;
+  const valid = version => alive.current && version === operation.current;
 
   useEffect(() => {
-    alive.current = true;
     loadLobby();
-    return () => { alive.current = false; window.speechSynthesis?.cancel(); };
+    if (initialPanelId) open(initialPanelId);
+    return () => { alive.current = false; operation.current++; window.speechSynthesis?.cancel(); };
   }, []);
-
-  useEffect(() => {
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
-    setHeard("");
-  }, [session?.id, session?.current?.number]);
 
   async function loadLobby() {
     const result = await apiRequest("/api/panels");
-    if (!alive.current) return;
-    if (result.ok) setLobby(result);
-    else setError(result.message);
+    if (alive.current) result.ok ? setLobby(result) : setError(result.message);
   }
-
-  async function advance(state) {
+  async function advance(state, version) {
     if (state.status === "completed" || state.current) return;
     const result = await apiRequest(`/api/panels/${state.id}/advance`, {});
-    if (!alive.current) return;
+    if (!valid(version)) return;
     if (result.session) setSession(result.session);
     if (!result.ok) setError(result.message);
   }
-
   async function perform(action) {
-    if (busyRef.current || voiceBusy) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
-    try { await action(); }
-    catch { if (alive.current) setError("Something went wrong. Reopen your saved panel to continue."); }
-    finally { busyRef.current = false; if (alive.current) setBusy(false); }
+    if (locked.current) return;
+    locked.current = true;
+    const version = ++operation.current;
+    setBusy(true); setError("");
+    try { await action(version); }
+    finally { if (version === operation.current) { locked.current = false; if (alive.current) setBusy(false); } }
   }
-
-  function start() {
-    perform(async () => {
+  function start(persona) {
+    perform(async version => {
       startToken.current ||= crypto.randomUUID();
-      const result = await apiRequest("/api/panels/start", { request_id: startToken.current });
-      if (!alive.current) return;
+      const result = await apiRequest("/api/panels/start", { request_id: startToken.current, persona });
+      if (!valid(version)) return;
       if (!result.ok) { setError(result.message); return; }
-      startToken.current = null;
-      setSession(result.session);
-      setDraft("");
-      setUnsent("");
-      await advance(result.session);
+      startToken.current = null; listened.current = null;
+      setClosing(false); setSession(result.session); setDraft(""); setHeard("");
+      await advance(result.session, version);
     });
   }
-
   function open(id) {
-    perform(async () => {
+    perform(async version => {
       const result = await apiRequest(`/api/panels/${id}`);
-      if (!alive.current) return;
+      if (!valid(version)) return;
       if (!result.ok) { setError(result.message); return; }
-      setSession(result.session);
-      setDraft("");
-      setUnsent("");
-      await advance(result.session);
+      // Reopening history never starts a billable avatar automatically.
+      setLive(false); setClosing(false); setSession(result.session); setDraft(""); setHeard("");
+      listened.current = null;
+      await advance(result.session, version);
     });
   }
-
-  function submit(event) {
-    event.preventDefault();
-    if (!draft.trim() || !session.current) return;
-    perform(async () => {
-      const result = await apiRequest(`/api/panels/${session.id}/answer`, { question_number: session.current.number, answer: draft });
-      if (!alive.current) return;
-      if (result.session) setSession(result.session);
-      if (!result.ok) {
-        if (result.session && result.session.current?.number !== session.current.number) {
-          setUnsent(draft);
-          setDraft("");
-        }
-        setError(result.message);
-        return;
-      }
-      setDraft("");
-      setHeard("");
-      await advance(result.session);
-    });
-  }
-
-  function finish() {
-    perform(async () => {
-      const result = await apiRequest(`/api/panels/${session.id}/finish`, {});
-      if (!alive.current) return;
+  function submitAnswer(answer) {
+    if (!answer.trim() || !active) return;
+    setDraft(answer); setHeard("");
+    perform(async version => {
+      const result = await apiRequest(`/api/panels/${session.id}/answer`, { question_number: active.number, answer });
+      if (!valid(version)) return;
       if (result.session) setSession(result.session);
       if (!result.ok) { setError(result.message); return; }
       setDraft("");
-      await advance(result.session);
+      await advance(result.session, version);
     });
   }
-
-  function speak() {
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { setError("Read-aloud is unavailable in this browser. The question is shown below."); return; }
-    window.speechSynthesis.cancel();
-    if (speaking) { setSpeaking(false); return; }
-    const speech = new SpeechSynthesisUtterance(session.current.question);
-    speech.lang = "en-US";
-    speech.onend = () => { if (alive.current) setSpeaking(false); };
-    speech.onerror = event => {
-      if (!alive.current) return;
-      setSpeaking(false);
-      if (!["canceled", "interrupted"].includes(event.error)) setError("Question audio could not play. You can read the question and continue.");
-    };
-    setSpeaking(true);
-    window.speechSynthesis.speak(speech);
+  useEffect(() => {
+    if (heard && voice.phase === "idle" && avatarMode && handsFree && !closing && !busy) submitAnswer(heard);
+  }, [heard, voice.phase, avatarMode, handsFree, closing, busy]);
+  function listen() {
+    if (!handsFree || closing || !active || listened.current === active.number) return;
+    listened.current = active.number;
+    voice.start(true);
+  }
+  async function finish() {
+    // End stays available during recording, connection and AI generation.
+    const version = ++operation.current;
+    locked.current = true; voice.cancel(); window.speechSynthesis?.cancel();
+    setClosing(true); setLive(false); setAvatarMode(false); setAvatarBusy(false); setBusy(true); setError(""); setHeard("");
+    const result = await apiRequest(`/api/panels/${session.id}/finish`, {});
+    if (!valid(version)) return;
+    if (result.session) setSession(result.session);
+    if (result.ok) { setDraft(""); await advance(result.session, version); }
+    else { setError(result.message); setClosing(false); }
+    if (valid(version)) { locked.current = false; setBusy(false); }
   }
 
-  const active = session?.current;
-  return <main className="wrap panel-page">
-    <div className="panel-heading"><div><span className="eyebrow">THE INTERVIEW ROOM</span><h1>{session ? session.profile.target_role : "A real conversation. More perspectives."}</h1><p className="muted">Practice telling your story—with questions built around you.</p></div>
-      {session && <button className="btn btn-secondary" disabled={busy || voiceBusy} onClick={() => { window.speechSynthesis?.cancel(); setSpeaking(false); setSession(null); setDraft(""); setError(""); loadLobby(); }}>Back to panel sessions</button>}
+  return <main className={`wrap panel-page ${roomOpen ? "panel-room" : ""}`}>
+    <div className="panel-heading"><div><span className="eyebrow">THE INTERVIEW ROOM</span><h1>{session ? session.profile.target_role : "Who would you like to meet?"}</h1><p className="muted">{session ? `${name(session.selected_persona || active?.persona || "Interview panel")} · ${session.turns.length} answers saved` : "Choose one interviewer for a focused conversation about your experience."}</p></div>
+      {session && (session.status === "active" ? <button className="btn btn-secondary" disabled={closing} onClick={finish}>End interview & save report</button> : <button className="btn btn-secondary" onClick={onHistory}>Practice history →</button>)}
     </div>
     {error && <p className="formError" role="alert">{error}</p>}
-    {unsent && session && <details className="card panel-transcript"><summary>Previous draft was not submitted</summary><p className="panel-answer">{unsent}</p><p className="small muted">Another request had already changed that question. This draft was not added to the new question.</p></details>}
-    {!lobby && <p role="status">{error ? <button className="btn btn-secondary" onClick={loadLobby}>Retry loading panel</button> : "Loading panel…"}</p>}
-    {lobby && <>
-      {!session && <section className="panel-welcome"><div><span className="pill pill-g">PERSONALIZED AI PRACTICE</span><h2>Three interviewers.<br/>One stronger you.</h2><p>Your skills, projects and ambitions set the agenda. Get comfortable with the conversation before the real thing.</p><div className="panel-format"><span><Icon name="users" size={17}/> 3 AI personas</span><span><Icon name="message-circle" size={17}/> 6 questions</span><span><Icon name="mic" size={17}/> Voice or text</span></div></div><img src="/Images/interview-panel.png" alt="Illustrated fictional AI interview panel"/></section>}
-      <div className="panel-personas">{personas.map((persona, index) => <section key={persona.id} className={`card panel-persona ${active?.persona === persona.id ? "panel-active" : ""}`}>
-        <span className="panel-avatar" aria-hidden="true"><Icon name={["code-xml", "layers", "users"][index]} size={24}/></span><h2>{persona.name}</h2><p className="small muted">{persona.focus}</p><span className="panel-role-status">{active?.persona === persona.id ? "Current interviewer" : `Questions ${index * 2 + 1}–${index * 2 + 2}`}</span>
-      </section>)}</div>
-      {!session ? <>
-        <section className="card panel-card"><h2>Your panel briefing</h2>
-          {lobby.profile ? <><p><strong>{lobby.profile.target_role}</strong> · {lobby.profile.experience_level}</p><p className="muted">Focus skills: {lobby.profile.skills.join(", ")}</p></> : <p>Save your target role and skills before starting. A resume is optional.</p>}
-          <p className="muted">Six questions, one at a time. Type an answer or record in English, review the transcript, then submit. Read-aloud uses your browser voice. This version uses turn-by-turn audio.</p>
-          <p className="small muted">Your profile and submitted answers are sent to the configured AI provider. Recordings are sent for transcription and removed from the app server afterward. Submitted answers and feedback are saved {isGuest ? "for this guest browser session" : "with your account"}. Unsaved drafts are lost when you leave.</p>
-          <div className="setup-actions"><button className="btn btn-primary" disabled={!lobby.profile || busy} onClick={start}>{busy ? "Preparing your panel…" : "Start panel interview"}</button><button className="btn btn-secondary" disabled={busy} onClick={onSetup}>{lobby.profile ? "Edit my profile" : "Set up my profile"}</button></div>
-        </section>
-        <section className="panel-history"><h2>Your panel sessions</h2><p className="small muted">Your latest 20 sessions. Reopen to resume or read feedback.</p>{!lobby.sessions.length ? <p className="muted">Your first panel conversation starts here.</p> : lobby.sessions.map(item => <button disabled={busy} className="card panel-history-row" key={item.id} onClick={() => open(item.id)}><span><strong>{item.target_role}</strong><br/><span className="small muted">{new Date(item.created_at).toLocaleDateString()} · {item.answered} answers</span></span><span>{item.status === "completed" ? "View feedback" : "Resume"} →</span></button>)}</section>
-      </> : <>
-        <p className="small muted">{session.turns.length} of {lobby.total_turns} answers saved · This session uses the profile saved when it started.</p>
-        {session.turns.length > 0 && <details className="card panel-transcript"><summary>Conversation so far · {session.turns.length} answers</summary>{session.turns.map(turn => <article key={turn.number}><h3>{turn.number}. {personaName(turn.persona)}</h3><p>{turn.question}</p><p className="panel-answer"><strong>You:</strong> {turn.answer}</p></article>)}</details>}
-        {active && <section className="card panel-card">
-          <span className="pill pill-g">{personaName(active.persona)} · Question {active.number} / {lobby.total_turns}</span><h2 className="panel-question">{active.question}</h2>
-          <div className="setup-actions"><button className="btn btn-secondary" disabled={busy || voiceBusy} onClick={speak}>{speaking ? "Stop reading" : "Read question aloud"}</button>
-            <button className="btn btn-secondary" disabled={busy || ["requesting", "transcribing"].includes(voice.phase)} onClick={() => { setError(""); setSpeaking(false); voice.phase === "recording" ? voice.stop() : voice.start(); }}>{voice.phase === "recording" ? `Stop recording · ${voice.seconds}s` : voice.phase === "requesting" ? "Waiting for microphone…" : voice.phase === "transcribing" ? "Transcribing…" : "Record answer"}</button>
-          </div><p className="small muted">Recording stops after 2 minutes. You can always type instead.</p>
-          {heard && <div className="panel-heard"><h3>Review your transcript</h3><p>{heard}</p><div className="setup-actions"><button className="btn btn-secondary" disabled={busy || voiceBusy} onClick={() => { setDraft(previous => previous ? previous + "\n" + heard : heard); setHeard(""); }}>Add to my answer</button><button className="btn" disabled={busy || voiceBusy} onClick={() => setHeard("")}>Discard transcript</button></div></div>}
-          <form onSubmit={submit}><label className="panel-answer-label">Your answer<textarea className="inp" rows={6} maxLength={6000} required value={draft} disabled={busy || voiceBusy} onChange={event => setDraft(event.target.value)} placeholder="Explain your approach, reasoning and an example." /></label>
-            <div className="setup-actions"><button className="btn btn-primary" disabled={busy || voiceBusy || !draft.trim()}>{busy ? "Preparing next step…" : "Submit answer →"}</button></div>
-          </form>
-        </section>}
-        {!active && session.status !== "completed" && <section className="card panel-card" aria-live="polite"><h2>{session.status === "report_pending" ? "Your feedback" : "Next panel question"}</h2><p className="muted">{busy ? "The AI panel is preparing your next step…" : "Your submitted answers are saved. Continue when ready."}</p><button className="btn btn-primary" disabled={busy} onClick={() => perform(() => advance(session))}>{session.status === "report_pending" ? "Generate feedback" : "Prepare next question"}</button></section>}
-        {session.status === "active" && session.turns.length > 0 && <div className="panel-finish"><p className="small muted">Finishing early uses submitted answers only. Submit or clear any draft first.</p><button className="btn btn-secondary" disabled={busy || voiceBusy || !!draft.trim() || !!heard} onClick={finish}>Finish now & get feedback</button></div>}
-        {session.report && <section className="card panel-card"><span className="pill pill-g">PANEL FEEDBACK</span><h2>Your practice takeaways</h2><p>{session.report.summary}</p><p className="small muted">AI coaching based on {session.turns.length} submitted answers; this is not a hiring decision or a verified knowledge score.{session.turns.length < lobby.total_turns ? " This was a shortened session with limited evidence." : ""}</p>
-          {session.report.feedback.map(item => <article className="panel-feedback" key={item.question_number}><h3>Question {item.question_number} · {personaName(session.turns[item.question_number - 1]?.persona)}</h3><dl className="setup-summary"><dt>What came through</dt><dd>{item.strength}</dd><dt>What to improve</dt><dd>{item.improvement}</dd><dt>Practice next</dt><dd>{item.practice_task}</dd></dl></article>)}
-        </section>}
-      </>}
+    {!lobby && <p role="status">Loading interview setup…</p>}
+    {!session && lobby && <>
+      <section className="card panel-card"><h2>Your interview briefing</h2>{lobby.profile ? <><p><strong>{lobby.profile.target_role}</strong> · {lobby.profile.experience_level}</p><p>{lobby.profile.skills.join(", ")}</p><p className="small muted">{lobby.profile.projects.length} resume projects · {lobby.profile.job_description ? "Company JD included" : "Add a company JD for more targeted questions"}</p></> : <p>Save your target role, resume details and skills first.</p>}
+        <div className="setup-actions"><button className="btn btn-secondary" onClick={onSetup}>Resume & company JD</button><label><input type="checkbox" checked={live} onChange={event => setLive(event.target.checked)}/> Start with live avatar</label></div>
+        <p className="small muted">Six questions, or end whenever you like. Live mode records your answer after the interviewer finishes and submits it after a pause. Microphone permission is required. Avatar minutes use provider credits. Answers and feedback are saved {isGuest ? "in this guest browser session" : "with your account"}.</p>
+      </section>
+      <div className="panel-personas">{personas.map((persona, index) => <button key={persona.id} className="card panel-persona persona-choice" disabled={busy || !lobby.profile} onClick={() => start(persona.id)}><span className="panel-avatar"><Icon name={["code-xml", "layers", "users"][index]} size={24}/></span><h2>{persona.name}</h2><p className="small muted">{persona.focus}</p><strong>{busy ? "Preparing…" : "Enter interview →"}</strong></button>)}</div>
+      <section className="panel-history"><h2>Saved interviews</h2>{!lobby.sessions.length && <p>Your conversations will appear here and in Practice history.</p>}{lobby.sessions.map(item => <button disabled={busy} className="card panel-history-row" key={item.id} onClick={() => open(item.id)}><span><strong>{item.target_role}</strong><br/>{new Date(item.created_at).toLocaleDateString()} · {item.answered} answers</span><span>{item.status === "completed" ? "View report" : "Resume"} →</span></button>)}</section>
+    </>}
+    {session && <>
+      {roomOpen && !!personas.length && <AvatarPanel key={session.id} session={session} personas={personas} disabled={busy || voice.phase !== "idle"} onBusy={setAvatarBusy} onMode={setAvatarMode} onListening={listen} onSpeaking={() => { listened.current = null; voice.cancel(); }} autoStart={live}/>}
+      {active && !closing && <section className="card panel-card conversation-controls">
+        <span className="pill pill-g">Question {active.number} / 6</span>
+        <p role="status" className="conversation-status">{voice.phase === "recording" ? `Listening to you · ${voice.seconds}s` : voice.phase === "transcribing" ? "Understanding your answer…" : voice.phase === "requesting" ? "Allow microphone access to answer…" : busy ? "Reviewing your answer…" : avatarBusy ? "Your interviewer is getting ready or speaking…" : "Ready for your answer"}</p>
+        <div className="setup-actions"><button className="btn btn-primary" disabled={busy || avatarBusy || ["requesting", "transcribing"].includes(voice.phase)} onClick={() => voice.phase === "recording" ? voice.stop() : voice.start(avatarMode && handsFree)}>{voice.phase === "recording" ? "Finish my answer" : "Start microphone"}</button><label><input type="checkbox" checked={handsFree} onChange={event => setHandsFree(event.target.checked)}/> Submit after a pause</label></div>
+        <p className="small muted">Pause for about 2 seconds when finished, or press Finish my answer. Turn off automatic submission to review first. Ending saves submitted answers only.</p>
+        {voice.retryAvailable && <button className="btn btn-secondary" disabled={busy || avatarBusy || voice.phase !== "idle"} onClick={() => { setError(""); voice.retry(); }}>Retry transcription of my recording</button>}
+        <details className="avatar-question"><summary>Question captions</summary><p>{active.question}</p>{!avatarMode && <button className="btn" onClick={() => { window.speechSynthesis?.cancel(); if (window.SpeechSynthesisUtterance) window.speechSynthesis.speak(new SpeechSynthesisUtterance(active.question)); }}>Read question aloud</button>}</details>
+        {heard && <div className="panel-heard"><h3>Your transcript</h3><p>{heard}</p><button className="btn" onClick={() => { setDraft(heard); setHeard(""); }}>Edit answer</button><button className="btn btn-primary" disabled={busy} onClick={() => submitAnswer(heard)}>Submit answer</button></div>}
+        <details open={!!draft || undefined}><summary>Type or edit an answer</summary><form onSubmit={event => { event.preventDefault(); submitAnswer(draft); }}><label>Your answer<textarea className="inp" rows={3} maxLength={6000} value={draft} disabled={busy || voice.phase !== "idle"} onChange={event => setDraft(event.target.value)}/></label><button className="btn btn-primary" disabled={busy || avatarBusy || voice.phase !== "idle" || !draft.trim()}>Submit answer</button></form></details>
+      </section>}
+      {!active && session.status !== "completed" && <section className="card panel-card" role="status"><h2>{session.status === "report_pending" ? "Preparing your saved report" : "Preparing the next question"}</h2><p>Your answers are saved. {busy ? "Please wait…" : "Continue when ready."}</p><button className="btn btn-primary" disabled={busy} onClick={() => perform(version => advance(session, version))}>Retry {session.status === "report_pending" ? "report" : "next question"}</button></section>}
+      {session.report && <section className="card panel-card"><span className="pill pill-g">SAVED INTERVIEW REPORT</span><h2>Your practice takeaways</h2><p>{session.report.summary}</p><p className="small muted">Based on {session.turns.length} submitted answers. AI coaching is not a hiring decision. {session.turns.length < 6 && "This shortened interview provides limited evidence."}</p>{session.report.feedback.map(item => <article className="panel-feedback" key={item.question_number}><h3>Question {item.question_number}</h3><dl className="setup-summary"><dt>Strength</dt><dd>{item.strength}</dd><dt>Improve</dt><dd>{item.improvement}</dd><dt>Practice next</dt><dd>{item.practice_task}</dd></dl></article>)}</section>}
+      {!!session.turns.length && <details className="card panel-transcript"><summary>Conversation & evaluations · {session.turns.length} answers</summary>{session.turns.map(turn => <article key={turn.number}><h3>{turn.number}. {name(turn.persona)}</h3><p>{turn.question}</p><p><strong>You:</strong> {turn.answer}</p>{turn.evaluation && <p><strong>Feedback:</strong> {turn.evaluation.reasoning} {turn.probe?.target && `Focus: ${turn.probe.target}`}</p>}</article>)}</details>}
     </>}
   </main>;
 }

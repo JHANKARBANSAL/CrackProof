@@ -68,7 +68,7 @@ class AnswerEvaluation(BaseModel):
 
     reasoning: str
 
-def evaluate_answer(question: str, transcript: str, reference: str = ""):
+def evaluate_answer(question: str, transcript: str, reference: str = "", retries: int = 3):
     """
     Returns an AnswerEvaluation, or None if the model could not be
     reached. The caller must check for None.
@@ -87,4 +87,4 @@ def evaluate_answer(question: str, transcript: str, reference: str = ""):
     if reference:
         prompt = prompt + GROUNDING_BLOCK.format(reference=reference)
 
-    return ask_llm(prompt, schema=AnswerEvaluation)
+    return ask_llm(prompt, schema=AnswerEvaluation, retries=retries)

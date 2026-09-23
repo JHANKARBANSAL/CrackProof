@@ -2,6 +2,8 @@
 
 import io
 import json
+import zipfile
+from xml.etree import ElementTree
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -93,7 +95,7 @@ def review_job_description(role, description):
     return result
 
 
-def read_resume(data):
+def read_resume(data, minimum=40):
     """Read a small text PDF in memory; never keep the original upload."""
     if len(data) > MAX_PDF_BYTES:
         raise ValueError("Please use a PDF smaller than 5 MB.")
@@ -115,7 +117,7 @@ def read_resume(data):
         raise
     except Exception:
         raise ValueError("We could not read this PDF. Try another file or enter details manually.") from None
-    if len(text) < 40:
+    if len(text) < minimum:
         raise ValueError("No readable resume text found. Scanned PDFs need text recognition; enter your details manually.")
     return text
 
@@ -131,4 +133,47 @@ def extract_details(text):
         "keep project descriptions concise. Return the requested JSON schema.\n"
         "RESUME DATA (JSON string):\n" + json.dumps(text)
     )
-    return ask_llm(prompt, schema=ResumeDetails, retries=1)
+    return ask_llm(prompt, schema=ResumeDetails, retries=2)
+
+
+def read_document(data, filename):
+    """Extract text without an AI call. Bound both compressed and expanded input."""
+    if len(data) > MAX_PDF_BYTES:
+        raise ValueError("Please use a document smaller than 5 MB.")
+    if filename.lower().endswith(".pdf"):
+        try:
+            text = read_resume(data, minimum=1)
+        except ValueError as error:
+            raise ValueError(str(error).replace("resume", "document")) from None
+    elif filename.lower().endswith(".docx"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as document:
+                part = document.getinfo("word/document.xml")
+                if part.file_size > 2 * 1024 * 1024:
+                    raise ValueError("This Word document contains too much content. Use a shorter file.")
+                xml = document.read(part)
+                if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
+                    raise ValueError("This Word document format is not supported. Export it as a PDF or TXT file.")
+                root = ElementTree.fromstring(xml)
+                namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+                text = "\n".join("".join(p.itertext()) for p in root.findall(".//w:p", namespace)).strip()
+        except (zipfile.BadZipFile, KeyError, ElementTree.ParseError, RuntimeError):
+            raise ValueError("We could not read this Word file. Use a DOCX, PDF or UTF-8 TXT file.") from None
+    elif filename.lower().endswith(".txt"):
+        try:
+            text = data.decode("utf-8-sig").strip()
+        except UnicodeDecodeError:
+            raise ValueError("Please save the text file as UTF-8, or paste the description.") from None
+        if "\x00" in text:
+            raise ValueError("Please upload a plain text file.")
+    else:
+        raise ValueError("Upload a PDF, DOCX or TXT document. For older DOC files, export to DOCX first.")
+    if not text.strip():
+        raise ValueError("No readable text found. For scanned documents, paste the text instead.")
+    if len(text) > 30000:
+        raise ValueError("This document has more than 30,000 characters. Please use a shorter version.")
+    return text
+
+
+def read_job_description(data, filename):
+    return read_document(data, filename)

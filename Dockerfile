@@ -32,6 +32,9 @@ RUN pip install --no-cache-dir --upgrade pip \
 # Ab baaki code
 COPY --chown=user . .
 COPY --from=frontend --chown=user /build/ui/app.bundle.js ./ui/app.bundle.js
+COPY --from=frontend --chown=user /build/ui/live-voice.bundle.js ./ui/live-voice.bundle.js
+COPY --from=frontend --chown=user /build/ui/vendor/react.production.min.js ./ui/vendor/react.production.min.js
+COPY --from=frontend --chown=user /build/ui/vendor/react-dom.production.min.js ./ui/vendor/react-dom.production.min.js
 
 # HF Spaces 7860 par sunta hai
 ENV PORT=7860

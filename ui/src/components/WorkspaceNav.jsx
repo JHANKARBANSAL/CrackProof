@@ -3,6 +3,7 @@ import { Icon } from "./Icon.jsx";
 const links = [
   ["dash", "Overview", "layout-dashboard"], ["topics", "Knowledge practice", "book-open"],
   ["panel", "AI interview panel", "audio-lines"], ["profile", "My profile", "contact-round"],
+  ["live", "Live interview", "mic"],
   ["progress", "My progress", "chart-no-axes-combined"], ["history", "Practice history", "history"]
 ];
 export function WorkspaceNav({ user, isGuest, activeRoute, onNavigate, onLogout }) {

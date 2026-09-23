@@ -102,9 +102,8 @@ class PanelTests(unittest.TestCase):
             self.client.post(f"/api/panels/{panel_id}/advance", json={})
             ai.assert_called_once()
 
-    def test_early_finish_requires_answer_and_freezes_session(self):
+    def test_early_finish_freezes_session(self):
         panel_id = self.start_panel()["id"]
-        self.assertEqual(self.client.post(f"/api/panels/{panel_id}/finish", json={}).status_code, 400)
         self.advance(panel_id)
         self.answer(panel_id)
         self.advance(panel_id)
@@ -112,6 +111,47 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(response.json["session"]["status"], "report_pending")
         self.assertIsNone(response.json["session"]["current"])
         self.assertEqual(self.answer(panel_id, 2).status_code, 409)
+
+    def test_exit_without_answers_saves_empty_report_in_owner_history(self):
+        panel_id = self.start_panel()["id"]
+        self.client.post(f"/api/panels/{panel_id}/finish", json={})
+        with patch.object(panel_session, "ask_llm") as ai:
+            result = self.client.post(f"/api/panels/{panel_id}/advance", json={}).json
+            ai.assert_not_called()
+        self.assertEqual(result["session"]["status"], "completed")
+        self.assertEqual(result["session"]["report"]["feedback"], [])
+        self.assertEqual(self.client.get("/api/panels/history").json["sessions"][0]["id"], panel_id)
+        self.assertEqual(self.other.get("/api/panels/history").json["sessions"], [])
+
+    def test_one_to_one_keeps_persona_and_checkpoints_evaluation(self):
+        self.client.post("/api/profile", json={**PROFILE, "projects": [{"title": "Library app", "description": "Python and SQL"}], "job_description": "Build reliable Python APIs and SQL services."})
+        panel_id = self.client.post("/api/panels/start", json={"request_id": "one-to-one-request-123", "persona": "technical"}).json["session"]["id"]
+        for number in range(1, 4):
+            with patch.object(panel_session, "evaluate_answer", return_value=test_web.EVALUATION):
+                state = self.advance(panel_id)
+            self.assertEqual(state["current"]["persona"], "technical")
+            self.answer(panel_id, number)
+        with patch.object(panel_session, "evaluate_answer", return_value=test_web.EVALUATION) as evaluator, patch.object(panel_session, "ask_llm", return_value=None):
+            self.assertEqual(self.client.post(f"/api/panels/{panel_id}/advance", json={}).status_code, 502)
+            evaluator.assert_called_once()
+        with patch.object(panel_session, "evaluate_answer") as evaluator, patch.object(panel_session, "ask_llm", return_value=panel_session.Question(question="Explain the trade-off.")) as generator:
+            state = self.client.post(f"/api/panels/{panel_id}/advance", json={}).json["session"]
+            evaluator.assert_not_called()
+            prompt = generator.call_args.args[0]
+            for text in ["Library app", "Build reliable Python APIs", "CORE_GAP_PROBE"]:
+                self.assertIn(text, prompt)
+        self.assertEqual(state["current"]["number"], 4)
+
+    def test_jd_upload_extracts_without_ai_or_saving_profile(self):
+        from test_candidate_profile import resume_pdf
+        text = "Backend developer: build Python APIs, maintain SQL services and write reliable tests."
+        for data, filename in [(text.encode(), "company.txt"), (resume_pdf(text), "company.pdf")]:
+            result = self.client.post("/api/profile/job-description/upload", data={"job_description": (io.BytesIO(data), filename)})
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("Python APIs", result.json["text"])
+        self.assertIsNone(self.client.get("/api/profile").json["profile"])
+        for data, filename in [(b"x" * 30001, "long.txt"), (b"fake", "fake.pdf"), (b"\xff", "bad.txt"), (text.encode(), "file.exe")]:
+            self.assertEqual(self.client.post("/api/profile/job-description/upload", data={"job_description": (io.BytesIO(data), filename)}).status_code, 400)
 
     def test_invalid_answers_do_not_mutate_state(self):
         panel_id = self.start_panel()["id"]
@@ -142,7 +182,8 @@ class PanelTests(unittest.TestCase):
         panel_id = self.start_panel()["id"]
         self.advance(panel_id)
         paths = []
-        def transcribe(path):
+        def transcribe(path, **options):
+            self.assertFalse(options["allow_local_fallback"])
             paths.append(path)
             return "Unclear words", "Audio quality too low"
         with patch.object(panel_routes, "transcribe_audio", side_effect=transcribe):

@@ -18,3 +18,6 @@ psycopg2-binary==2.9.13
 
 # Flask ka apna server sirf development ke liye hai.
 gunicorn==26.0.0
+
+# Agora token utilities; voice REST calls use its existing httpx dependency.
+agora-agents==2.10.0

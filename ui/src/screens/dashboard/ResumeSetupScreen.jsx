@@ -20,6 +20,7 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
   const [notice, setNotice] = useState("");
   const [file, setFile] = useState(null);
   const [extracted, setExtracted] = useState(null);
+  const [resumeText, setResumeText] = useState("");
   const [saved, setSaved] = useState(false);
   const [jdReview, setJdReview] = useState(null);
   const [reviewingJD, setReviewingJD] = useState(false);
@@ -53,6 +54,26 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
     if (field === "target_role" || field === "job_description") setJdReview(null);
   }
 
+  async function uploadJD(file) {
+    if (!file || busyRef.current) return;
+    if (file.size > 5 * 1024 * 1024) { setError("Please use a job description smaller than 5 MB."); return; }
+    busyRef.current = true; setBusy(true); setError("");
+    const controller = new AbortController(); uploadController.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    try {
+      const body = new FormData(); body.append("job_description", file);
+      const response = await fetch("/api/profile/job-description/upload", { method: "POST", body, signal: controller.signal });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.message || "Could not read this job description.");
+      if (mounted.current) { update("job_description", result.text); setNotice(result.truncated ? `File uploaded. The first 8,000 of ${result.original_characters.toLocaleString()} characters are loaded. Review this excerpt or replace it with the most relevant requirements before saving.` : "Job description uploaded. Review the text, then save your profile."); }
+    } catch (failure) {
+      if (mounted.current) setError(failure.name === "AbortError" ? "Upload timed out. Retry or paste the description." : failure.message);
+    } finally {
+      clearTimeout(timeout); busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function checkDescription() {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -75,6 +96,7 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
     setBusy(true);
     setError("");
     setExtracted(null);
+    setResumeText("");
     const controller = new AbortController();
     uploadController.current = controller;
     const timeout = setTimeout(() => controller.abort(), 180000);
@@ -85,7 +107,10 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
       if (response.status === 413) throw new Error("Please select a smaller PDF.");
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.message || "Could not analyze this resume.");
-      if (mounted.current) setExtracted(result.details);
+      if (mounted.current) {
+        setExtracted(result.details); setResumeText(result.text || "");
+        setNotice(result.message || "Resume uploaded and analyzed. Review the preview, then choose Use these details.");
+      }
     } catch (error) {
       if (mounted.current) setError(error.name === "AbortError" ? "Analysis timed out. Retry or enter details manually." : error.message);
     } finally {
@@ -156,7 +181,8 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
           <label>Experience <select className="inp" value={profile.experience_level} onChange={event => update("experience_level", event.target.value)}>{["Fresher", "0–2 years", "3–5 years", "5+ years"].map(level => <option key={level}>{level}</option>)}</select></label>
           <div className="jd-block"><label htmlFor="job-description">Have a specific job in mind? <span className="optional-tag">OPTIONAL</span></label><p className="field-hint">Paste its description to focus your panel on the actual responsibilities and skills.</p><textarea id="job-description" className="inp" rows={5} maxLength={8000} value={profile.job_description} onChange={event => update("job_description", event.target.value)} placeholder="Paste responsibilities, required skills and experience from the job posting…" />
             <div className="jd-action-row"><button className="btn btn-secondary" type="button" disabled={!profile.target_role.trim() || !profile.job_description.trim() || busy} onClick={checkDescription}><Icon name="sparkles" size={16}/>{reviewingJD ? "Reviewing description…" : "Check job description"}</button><span className="field-hint">{profile.job_description.length.toLocaleString()} / 8,000</span></div>
-            <p className="field-hint">AI checks relevance and detail—not job authenticity or your chances of selection. Checking sends this text to the configured AI provider.</p>
+            <label>Upload company JD (PDF, DOCX or TXT)<input type="file" accept=".pdf,.docx,.txt,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={event => { uploadJD(event.target.files[0]); event.target.value = ""; }}/></label>
+            <p className="field-hint">Up to 5 MB and 8,000 characters. Upload extracts text without an AI call. AI checks relevance and detail when you choose Check job description.</p>
             {jdReview && <section className={`jd-review ${jdReview.assessment === "useful" ? "jd-useful" : "jd-advice"}`} aria-label="Job description review" aria-live="polite"><strong><Icon name={jdReview.assessment === "useful" ? "circle-check" : "circle-alert"} size={18}/>{{useful:"Useful for your interview",needs_detail:"A little more detail would help",role_mismatch:"This may be a different role",not_a_job_description:"This doesn't look like a job description"}[jdReview.assessment]}</strong><p>{jdReview.summary}</p>
               {!!jdReview.relevant_skills.length && <div><h3>Skills mentioned</h3><div className="skill-tags">{jdReview.relevant_skills.map(skill => <span key={skill}>{skill}</span>)}</div></div>}
               {!!jdReview.focus_areas.length && <div><h3>Suggested interview focus</h3><ul>{jdReview.focus_areas.map(area => <li key={area}>{area}</li>)}</ul></div>}
@@ -170,11 +196,12 @@ export function ResumeSetupScreen({ isGuest, onPractice, onPanel }) {
           <div className="form-section-heading"><span className="section-icon"><Icon name="file-text"/></span><h2>Your experience, in your words</h2></div>
           <p className="muted">Upload a resume to fill the form, or enter everything below yourself.</p>
           <div className="setup-upload">
-            <label>Resume PDF <input type="file" accept=".pdf,application/pdf" onChange={event => { setFile(event.target.files[0] || null); setExtracted(null); setError(""); }} /></label>
-            <p className="small muted">Text PDFs only · up to 5 MB · up to 10 pages</p>
+            <label>Resume file <input type="file" accept=".pdf,.docx,.txt,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={event => { setFile(event.target.files[0] || null); setExtracted(null); setResumeText(""); setError(""); setNotice(""); }} /></label>
+            <p className="small muted">PDF, DOCX or TXT · up to 5 MB · PDFs up to 10 pages</p>
             <p className="small muted">Analyze sends extracted resume text to the configured AI provider. The app does not keep your original PDF or raw text. Only details you review and save are stored.</p>
             <button type="button" className="btn btn-secondary" disabled={!file || busy} onClick={analyzeResume}>{busy ? "Analyzing resume…" : "Analyze resume"}</button>
           </div>
+          {resumeText && <section className="setup-extraction"><h3>Your uploaded resume text</h3><p>AI analysis is temporarily unavailable. You can retry Analyze resume, or copy the relevant details into the fields below. Nothing has been saved yet.</p><textarea className="inp" rows={8} readOnly aria-label="Extracted resume text" value={resumeText}/></section>}
           {extracted && <section className="setup-extraction" aria-label="Extracted resume preview">
             <h3>Resume preview</h3><p className="small muted">AI can make mistakes. Using these details replaces the skills, projects, education and work fields below.</p>
             <Details profile={extracted} />

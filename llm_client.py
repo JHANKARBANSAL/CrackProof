@@ -98,7 +98,7 @@ def _call_groq(prompt, schema):
 
         _client = OpenAI(
             api_key=api_key,
-            base_url="https://api.groq.com/openai/v1"
+            base_url="https://api.groq.com/openai/v1", timeout=45, max_retries=0
         )
 
     kwargs = {
@@ -294,7 +294,7 @@ def ask_llm(prompt, schema=None, retries=3):
 
             print(
                 f"  {PROVIDER} call failed "
-                f"(attempt {attempt} of {retries}): {message[:200]}"
+                f"(attempt {attempt} of {retries}): {type(error).__name__}"
             )
 
             if attempt < retries:

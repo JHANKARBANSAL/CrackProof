@@ -8,6 +8,7 @@ import { SignupScreen } from "./screens/auth/SignupScreen.jsx";
 import { DashboardScreen } from "./screens/dashboard/DashboardScreen.jsx";
 import { ResumeSetupScreen } from "./screens/dashboard/ResumeSetupScreen.jsx";
 import { PanelScreen } from "./screens/interview/PanelScreen.jsx";
+import { LiveInterviewScreen } from "./screens/interview/LiveInterviewScreen.jsx";
 import { TopicsScreen } from "./screens/dashboard/TopicsScreen.jsx";
 import { ProgressScreen } from "./screens/dashboard/ProgressScreen.jsx";
 import { HistoryScreen } from "./screens/history/HistoryScreen.jsx";
@@ -81,6 +82,7 @@ export function App() {
 
   // [HOOK: useState] History & Stop Interview State
   const [selectedHistorySubject, setSelectedHistorySubject] = useState("Java");
+  const [selectedPanelId, setSelectedPanelId] = useState(null);
   const [historySubjectQuestions, setHistorySubjectQuestions] = useState([]);
   const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -122,6 +124,7 @@ export function App() {
 
   // [HOOK: useCallback] Navigation Handler
   const navigate = useCallback((targetScreen) => {
+    if (targetScreen !== "panel") setSelectedPanelId(null);
     navigationRef.current += 1;
     setRoute(targetScreen);
     window.scrollTo(0, 0);
@@ -570,7 +573,8 @@ export function App() {
       )}
 
       {route === "profile" && <ResumeSetupScreen isGuest={isGuest} onPractice={() => navigate("topics")} onPanel={() => navigate("panel")} />}
-      {route === "panel" && <PanelScreen isGuest={isGuest} onSetup={() => navigate("profile")} />}
+      {route === "panel" && <PanelScreen isGuest={isGuest} initialPanelId={selectedPanelId} onHistory={() => navigate("history")} onSetup={() => navigate("profile")} />}
+      {route === "live" && <LiveInterviewScreen onPractice={() => navigate("topics")} onPanel={() => navigate("panel")} onReport={handleOpenPastReport} />}
 
       {route === "topics" && (
         <TopicsScreen
@@ -595,6 +599,7 @@ export function App() {
 
       {route === "history" && (
         <HistoryScreen
+          onOpenPanel={id => { setSelectedPanelId(id); navigate("panel"); }}
           user={user}
           isGuest={isGuest}
           historyCounts={historyCounts}

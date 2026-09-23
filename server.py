@@ -27,6 +27,8 @@ from flask import Flask, jsonify, request, send_from_directory, session
 import database
 import candidate_profile
 from panel_routes import register_panel_routes
+from live_interview_routes import register_live_routes
+from avatar_routes import register_avatar_routes
 from pydantic import ValidationError
 from interview_session import InterviewSession, RECORDINGS_DIR
 
@@ -127,6 +129,8 @@ def fail(message, code=400):
 
 
 register_panel_routes(app, owner_key, fail)
+register_live_routes(app, owner_key, fail)
+register_avatar_routes(app, owner_key, fail)
 
 
 @app.route("/api/profile", methods=["GET", "POST"])
@@ -155,20 +159,35 @@ def review_job_description():
     return jsonify(ok=True, review=review.model_dump())
 
 
+@app.post("/api/profile/job-description/upload")
+def upload_job_description():
+    upload = request.files.get("job_description")
+    if not upload:
+        return fail("Select a PDF, DOCX or TXT job description.")
+    try:
+        text = candidate_profile.read_job_description(upload.read(candidate_profile.MAX_PDF_BYTES + 1), upload.filename or "")
+    except ValueError as error:
+        return fail(str(error))
+    return jsonify(ok=True, text=text[:8000], truncated=len(text) > 8000, original_characters=len(text))
+
+
 @app.post("/api/resume/parse")
 def parse_resume():
     # Initialize ownership before returning so later saves use the same guest cookie.
     owner_key()
     upload = request.files.get("resume")
-    if not upload or not (upload.filename or "").lower().endswith(".pdf"):
-        return fail("Please select a PDF resume, or enter details manually.")
+    if not upload:
+        return fail("Please select a PDF, DOCX or TXT resume, or enter details manually.")
     try:
-        text = candidate_profile.read_resume(upload.read(candidate_profile.MAX_PDF_BYTES + 1))
+        text = candidate_profile.read_document(upload.read(candidate_profile.MAX_PDF_BYTES + 1), upload.filename or "")
+        if len(text) < 40:
+            return fail("The resume has too little readable text. Try a text PDF, DOCX or TXT file.")
     except ValueError as error:
         return fail(str(error))
     details = candidate_profile.extract_details(text)
     if details is None:
-        return fail("Resume analysis is unavailable. Your setup is unchanged; retry or enter details manually.", 502)
+        return jsonify(ok=True, details=None, text=text, analysis_available=False,
+            message="Your resume uploaded and its text was read. AI analysis is temporarily unavailable. Retry analysis or use the extracted text to complete your profile.")
     return jsonify(ok=True, details=details.model_dump())
 
 
