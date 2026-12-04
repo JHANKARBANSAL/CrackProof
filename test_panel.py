@@ -16,7 +16,29 @@ PROFILE = {"target_role": "Backend Developer", "experience_level": "Fresher", "s
 
 class PanelTests(unittest.TestCase):
     setUpClass = classmethod(test_web.WebRegressionTests.setUpClass.__func__)
-    setUp = test_web.WebRegressionTests.setUp
+    
+    def setUp(self):
+        test_web.WebRegressionTests.setUp(self)
+        from agenda_planner import InterviewAgenda, AgendaItem
+        DUMMY = InterviewAgenda(overlap_skills=["Python"], resume_only_skills=[], jd_only_skills=[], items=[
+            AgendaItem(persona="technical", topic="Python", rationale="Overlap"),
+            AgendaItem(persona="technical", topic="Python2", rationale="Overlap"),
+            AgendaItem(persona="technical", topic="Python3", rationale="Overlap"),
+            AgendaItem(persona="project", topic="Python", rationale="Overlap"),
+            AgendaItem(persona="project", topic="Python2", rationale="Overlap"),
+            AgendaItem(persona="project", topic="Python3", rationale="Overlap"),
+            AgendaItem(persona="hiring", topic="Python", rationale="Overlap"),
+            AgendaItem(persona="hiring", topic="Python2", rationale="Overlap"),
+            AgendaItem(persona="hiring", topic="Python3", rationale="Overlap"),
+        ])
+        import panel_routes
+        self.agenda_patcher = patch.object(panel_routes, "generate_agenda", return_value=DUMMY)
+        self.agenda_patcher.start()
+        self.addCleanup(self.agenda_patcher.stop)
+        self.eval_patcher = patch.object(panel_session, "evaluate_answer", return_value=test_web.EVALUATION)
+        self.eval_patcher.start()
+        self.addCleanup(self.eval_patcher.stop)
+        
     login = test_web.WebRegressionTests.login
 
     def start_panel(self, client=None, token="test-request-123456"):
@@ -86,11 +108,11 @@ class PanelTests(unittest.TestCase):
     def test_six_turn_rotation_report_retry_and_no_overrun(self):
         panel_id = self.start_panel()["id"]
         for number, persona in enumerate(["technical", "technical", "project", "project", "hiring", "hiring"], 1):
-            state = self.advance(panel_id)
+            print("ITERATION:", number); state = self.advance(panel_id)
             self.assertEqual(state["current"]["persona"], persona)
             self.assertEqual(state["current"]["number"], number)
             state = self.answer(panel_id, number).json["session"]
-        self.assertEqual(state["status"], "report_pending")
+        self.assertEqual(state["status"], "active")
         self.assertEqual(self.answer(panel_id, 7).status_code, 409)
         invalid_report = panel_session.PanelReport(summary="Practice summary", feedback=[panel_session.TurnFeedback(question_number=1, strength="Clear", improvement="Examples", practice_task="Explain trade-offs")])
         with patch.object(panel_session, "ask_llm", return_value=invalid_report):
@@ -128,7 +150,7 @@ class PanelTests(unittest.TestCase):
         panel_id = self.client.post("/api/panels/start", json={"request_id": "one-to-one-request-123", "persona": "technical"}).json["session"]["id"]
         for number in range(1, 4):
             with patch.object(panel_session, "evaluate_answer", return_value=test_web.EVALUATION):
-                state = self.advance(panel_id)
+                print("ITERATION:", number); state = self.advance(panel_id)
             self.assertEqual(state["current"]["persona"], "technical")
             self.answer(panel_id, number)
         with patch.object(panel_session, "evaluate_answer", return_value=test_web.EVALUATION) as evaluator, patch.object(panel_session, "ask_llm", return_value=None):

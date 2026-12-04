@@ -1,3 +1,4 @@
+from agenda_planner import generate_agenda
 """Owner-scoped panel endpoints. Answers are saved before the next AI call."""
 import hashlib
 import os
@@ -35,6 +36,20 @@ def register_panel_routes(app, owner_key, fail):
         data = request.get_json(silent=True) or {}
         token = data.get("request_id")
         persona = data.get("persona")
+        
+        config = {"technical": 1, "project": 1, "hiring": 1}
+        if "config" in data:
+            user_config = data["config"]
+            if not isinstance(user_config, dict):
+                return fail("Invalid configuration format.", 400)
+            for p in ["technical", "project", "hiring"]:
+                val = user_config.get(p)
+                if val is None or type(val) is not int or val < 1 or val > 5:
+                    return fail(f"Invalid question count for {p}. Must be an integer between 1 and 5.", 400)
+                config[p] = val
+        elif persona is not None:
+            config = {persona: 3}  # Upgrade legacy 1-on-1 to smart mode (3 main, max 1 probe each = max 6 turns)
+            
         if persona is not None and persona not in {item["id"] for item in panel_session.PERSONAS}:
             return fail("Choose an available interviewer.")
         if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", token):
@@ -48,7 +63,11 @@ def register_panel_routes(app, owner_key, fail):
         profile = database.load_profile(owner)
         if not profile:
             return fail("Save your target role and skills in My Profile first.", 400)
-        state = panel_session.new_session(panel_id, profile, persona)
+            
+        agenda = generate_agenda(profile, config)
+        agenda_dump = agenda.model_dump() if agenda else None
+        
+        state = panel_session.new_session(panel_id, profile, persona, config, agenda_dump)
         database.save_panel(state, owner)
         return jsonify(ok=True, session=load(panel_id)[0])
 
@@ -66,14 +85,18 @@ def register_panel_routes(app, owner_key, fail):
         if state["status"] == "completed" or state["current"]:
             return jsonify(ok=True, session=state)
         # Checkpoint evaluation before generation so retries do not re-evaluate paid turns.
-        needs_evaluation = bool(state.get("selected_persona") and state["turns"] and
-            state["turns"][-1]["persona"] == "technical" and "evaluation" not in state["turns"][-1])
+        needs_evaluation = bool(state["turns"] and "evaluation" not in state["turns"][-1])
         if needs_evaluation:
             if not panel_session.evaluate_latest(state):
                 return fail("Your answer is saved. Evaluation is unavailable; retry to continue.", 502)
             if not database.save_panel(state, owner_key(), revision):
                 return fail("This interview changed. Reopen the saved session.", 409)
             revision += 1
+            
+        config = state.get("config", {"technical": 1, "project": 1, "hiring": 1})
+        if not panel_session.get_active_persona(state, config):
+            state["status"] = "report_pending"
+            
         if state["status"] == "report_pending":
             report = panel_session.build_report(state)
             if report is None:
@@ -102,8 +125,10 @@ def register_panel_routes(app, owner_key, fail):
             return jsonify(ok=False, message="This question is already submitted or no longer active. Review the saved conversation.", session=state), 409
         state["turns"].append({**state["current"], "answer": answer.strip()})
         state["current"] = None
-        if len(state["turns"]) == panel_session.TOTAL_TURNS:
-            state["status"] = "report_pending"
+        
+        # If the last turn was a probe, we know for sure if the persona is done.
+        # But if it was a main question, we don't know until evaluate_latest sets needs_probe.
+        # So we leave status=active and let advance_panel set report_pending if needed.
         return commit(state, revision)
 
     @app.post("/api/panels/<panel_id>/finish")
